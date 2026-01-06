@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+
+import os
+import sys
+import requests
+import subprocess
+import re
+from bs4 import BeautifulSoup
+
+siteSource = "Royal Road"
+site = "https://www.royalroad.com"
+bookTitle = ""
+bookCreator = ""
+mainIdentifier = "rr"
+exportList = ["pandoc", "-f", "markdown+hard_line_breaks"]
+cwd = os.getcwd() + "/"
+
+# --- get main page to parse for chapters and metadata ---
+main = requests.get(sys.argv[1])
+mainSoup = BeautifulSoup(main.text, 'html.parser')
+
+# --- create metadata file ---
+xmlSoup = BeautifulSoup(features="xml") # requires python package lxml!
+metadata = xmlSoup.new_tag("metadata", attrs={"xmlns:dc":"http://purl.org/dc/elements/1.1/"})
+
+# --- grab metadata from website, append to metadata section ---
+    # title
+title = xmlSoup.new_tag("dc:title")
+bookTitle = mainSoup.find("div", class_="row fic-header").find("h1").get_text()
+title.append(bookTitle)
+metadata.append(title)
+
+    # creator
+creator = xmlSoup.new_tag("dc:creator")
+bookCreator = mainSoup.find("div", class_="row fic-header").find("div", class_="col").find("a").get_text()
+creator.append(bookCreator)
+metadata.append(creator)
+
+    # subject
+for a in mainSoup.find("span", class_="tags").find_all("a"):
+    subject = xmlSoup.new_tag("dc:subject")
+    subject.append(a.get_text())
+    metadata.append(subject)
+
+    # description
+desc = xmlSoup.new_tag("dc:description")
+desc.append(mainSoup.find("div", class_="description").find("div", class_="hidden-content"))
+metadata.append(desc)
+
+    # publisher
+publisher = xmlSoup.new_tag("dc:publisher")
+publisher.append(siteSource)
+metadata.append(publisher)
+
+    # date - for royal road, need to go to first chapter and parse it for date
+date = xmlSoup.new_tag("dc:date")
+tempDate = BeautifulSoup(requests.get(site + mainSoup.find("table", id="chapters").find("tbody").find("td", class_=None).find("a")['href']).text, 'html.parser')
+date.append(tempDate.find("time")['datetime'])
+metadata.append(date)
+
+    # identifier - same as unique identifier for metadata
+identifier = xmlSoup.new_tag("dc:identifier")
+mainIdentifier = mainIdentifier + str(re.search(r'(?<=\/fiction\/).+?(?=\/)', sys.argv[1]).group(0))
+identifier.append(mainIdentifier)
+metadata.append(identifier)
+
+    # language
+language = xmlSoup.new_tag("dc:language")
+language.append("en")
+metadata.append(language)
+
+xmlSoup.append(metadata)
+folderName = bookTitle + " (" + tempDate.find("time")['datetime'][0:4] + ")"
+os.makedirs(folderName, exist_ok=True)
+
+# --- Get cover image, use with --epub-cover-image=FILE
+cover = requests.get(mainSoup.find("div", class_="cover-art-container").find("img")['src']).content
+with open(f"./{folderName}/cover.jpg", "wb") as file:
+    file.write(cover)
+
+exportList.append(f"--epub-cover-image=./{folderName}/cover.jpg")
+
+# --- Export metadata to .xml file ---
+exportList.append("-o")
+exportList.append(f"{cwd}Books (Classified)/Books/{bookCreator}/{folderName}/{folderName}.epub")
+
+with open("./" + folderName + "/" + "metadata.xml", "w") as file:
+    file.write(str(xmlSoup))
+
+exportList.append("--epub-metadata")
+exportList.append(cwd + folderName + "/" + "metadata.xml")
+
+# --- create css for book --- 
+with open(f"./{folderName}/style.css", "w") as file:
+    file.write("/* RESET */ body { margin: 5%; text-align: justify; font-size: medium; } code { font-family: monospace; } h1 { text-align: left; } h2 { text-align: left; } h3 { text-align: left; } h4 { text-align: left; } h5 { text-align: left; } h6 { text-align: left; } /* For title, author, and date on the cover page */ h1.title { } p.author { } p.date { } nav#toc ol, nav#landmarks ol { padding: 0; margin-left: 1em; } nav#toc ol li, nav#landmarks ol li { list-style-type: none; margin: 0; padding: 0; } a.footnote-ref { vertical-align: super; } em, em em em, em em em em em { font-style: italic;} em em, em em em em { font-style: normal; } code{ white-space: pre-wrap; } span.smallcaps{ font-variant: small-caps; } span.underline{ text-decoration: underline; } q { quotes: \"“\" \"”\" \"‘\" \"’\"; } div.column{ display: inline-block; vertical-align: top; width: 50%; } div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;} @media screen { /* Workaround for iBooks issue; see #6242 */ .sourceCode { overflow: visible !important; white-space: pre-wrap !important; } } /* REAL CSS STARTS HERE */ body { font-family: 'Open Sans', sans-serif; font-size: 14px; line-height: 1.42857143;} h1 { font-size: 20px; } h2 { font-size: 18px } h3 { font-size: 16px } table { box-shadow: 1px 1px 1px #000000bf; } td { padding: 10px; border-bottom: solid 1px white; background: #004b7a; color: white; }")
+
+exportList.append("--css")
+exportList.append(cwd + folderName + "/" + "style.css")
+
+# --- scrape for chapters, then ask for what chapters to delete/keep ---
+chapterList = mainSoup.find("table", id="chapters").find("tbody").find_all("td", class_=None)
+
+for i, url in enumerate(chapterList):
+    print(str(re.search(r'(?<=\/)[^\/]*$', url.find("a")['href']).group(0)))
+
+print("--- The above chapters were found for the given book: ---")
+print("Would you like to remove any of these chapters from the download?")
+while True:
+    x = input("Enter the full name of the chapter to remove it, or type 'c' to continue: ")
+    if x == 'c':
+        print("Downloading the remaining chapters now...")
+        break
+    else:
+        found = False
+
+        for url in chapterList:
+            if x in str(re.search(r'(?<=\/)[^\/]*$', url.find("a")['href']).group(0)):
+                chapterList.remove(url)
+                print(x, "deleted!")
+                found = True
+                break
+        
+        if not found:
+            print("That chapter doesn't seem to exist. Check your spelling, or ensure it hasn't already been deleted!")
+        else:
+            for url in chapterList:
+                print(str(re.search(r'(?<=\/)[^\/]*$', url.find("a")['href']).group(0)))
+
+
+# --- Download the remaining chapters, fill them in ---
+for i, url in enumerate(chapterList):
+    contentTitle = f"{i+1:02d}-" +str(re.search(r'(?<=\/)[^\/]*$', url.find("a")['href']).group(0))
+    exportList.append(cwd + folderName + "/" + contentTitle + ".md")
+
+    chapterSoup = BeautifulSoup(requests.get(site + url.find("a")['href']).text, 'html.parser')
+    content = chapterSoup.find("div", class_="chapter-inner chapter-content").findChildren()
+
+    #print(content) # just in case we get edge cases; read the content
+
+    # weird edge case where everything is buried in a div???
+    if len(content) < 5: # it's a guess, but if it isn't this length its probably not worth saving
+        for x in content:
+            if x == '\n':
+                content.remove('\n')
+        
+        content = content[0].contents # just guessing, hopefully there isn't more than one buried div... *Five days later* GOD DAMMIT
+
+    print(content)
+
+    hiddens = chapterSoup.find("head").find_all("style", string=re.compile(r'\.[a-zA-Z0-9_]{44}{')) # regex magic num for bad lines
+    badLines = re.findall(r'[a-zA-Z0-9_]{44}', str(hiddens)) # more magic num; when parsing, forget these classes
+
+    with open("./" + folderName + "/" + contentTitle + ".md", 'w') as file:
+        file.write("# " + chapterSoup.find("h1", class_="font-white break-word").get_text() + '\n') # write chapter title first
+
+        for child in content:
+            if child == '\n' or "<br/>" in str(child):
+                continue
+            
+            # skip bad lines
+            found = False
+            for descriptor in badLines:
+                if descriptor in str(child):
+                    found = True
+
+            if found:
+                continue
+
+            file.write(str(child) + '\n\n')
+    
+    print(contentTitle + " has been scraped!")
+
+# --- Begin pandoc export process ---
+os.makedirs("Books (Classified)", exist_ok=True)
+os.makedirs(f"Books (Classified)/Books", exist_ok=True)
+os.makedirs(f"Books (Classified)/Books/{bookCreator}", exist_ok=True)
+os.makedirs(f"Books (Classified)/Books/{bookCreator}/{folderName}", exist_ok=True)
+
+with open(f"./Books (Classified)/Books/{bookCreator}/{folderName}/metadata.opf", "w") as file:
+    file.write(str(xmlSoup))
+
+with open(f"./Books (Classified)/Books/{bookCreator}/{folderName}/cover.jpg", "wb") as file:
+    file.write(cover)
+
+print("Creating epub file with pandoc now...")
+try :
+    subprocess.run(exportList, check=True)
+except Exception as e:
+    print("Exception occured: Pandoc returned a faulty error!")
+    print("Exception:", e)
+
+# --- Delete all used files, all that's left is Jellyfin output
+for file in os.listdir(f"{folderName}"):
+    file_path = os.path.join(f"{folderName}", file)
+
+    if os.path.isfile(file_path):
+        os.remove(file_path)
+
+os.rmdir(f"{folderName}")
+
+# TODO 
+# --- Create CSS document for EPUB | DONE
+# ------- NOTICE: yes, external images are downloaded and stored in the epub by pandoc. It's not something you have to worry about!
+# --- General cleanup cause this shit looks ASS
+# --- Download extra material (splashes, banner art) | DONE
+# ------- --epub-cover-image is a variable, use it to display the cover in jellyfin. Don't grab anything else, ain't worth it.
+# --- extend this to be more than just royal road dl'ing
+# --- catch tables and display them correctly | DONE
+# --- get around the whole "unlawful use" lines when scraped from the website | DONE
+# --- reformat content download to utilize beautifulsoup instead of that complicated ass regex thing | DONE
+# --- Implement Depth First Search on scraped content to find all leaf story texts, ignore flavour tags, and ignore parent nodes.

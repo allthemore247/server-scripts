@@ -1,0 +1,132 @@
+#!/bin/bash
+
+IFS=' '
+formats=".mp4"
+attempts=10
+total=0
+downloading=''
+
+while getopts ":f:hlo:r" opt; do
+	case ${opt} in
+		h)
+			echo "----- dlArchive -----"
+			echo "A command line tool to consistently download files from a particular item from"
+			echo "the Internet Archive servers, using their own tool 'ia'."
+			echo ""
+			echo "Due to the 'ia' command's repeated errors trying to download large files,"
+			echo "this command remedies this issue by attempting the download multiple times"
+			echo "until everything is downloaded, or too many attempts have been made."
+			echo ""
+			echo "Command usage:"
+            echo "    dlArchive [options] [identifier]"
+            echo ""
+            echo "Multiple identifiers can be used by simply spacing them out:"
+            echo "    dlArchive [options] [identifier1] [identifier2]..."
+			echo ""
+			echo "------ Options ------"
+			echo "Available options:"
+			echo "-f : Choose what formats will be downloaded from the item, space separated"
+			echo "	     Use the -l option to see all available formats"
+			echo "	     Default is '.mp4 .jpg'"
+			echo "	     Example : -f '.mp4 .mkv .jpg'"
+			echo "-h : Run this help command"
+			echo "-l : List all available downloads from the specified item"
+			echo "-o : Output to a specified folder"
+			echo "-r : Pull all availble reviews from the item"
+			exit 0
+			;;
+		f)
+			formats=${OPTARG}
+            echo "Your formats are ${formats}!"
+			;;
+		l) # -l : list all items from the archives ---------------- TODO -------------------
+            # list command 
+            formats=$(echo ${formats} | sed 's/\./\*&/g')
+            read -r -a fmtArr <<< ${formats}
+            
+            for archive in "$@"; do
+                if [[ ${archive} == "-l" ]]; then
+                    echo ${archive}
+                    continue # ignore the -l argument, because for some reason it takes it???
+                fi
+
+                echo "--- ${archive} archive listings ---"
+        
+                for format in "${fmtArr[@]}"; do
+                    echo "-- ${format} listings in ${archive} --"
+                    ia list ${archive} | grep -E ${format} 2>/dev/null
+                done
+            done
+
+            exit 0
+            ;;
+		o)
+			echo "o option"
+			;;
+		r) # -r : pull all reviews from the archives
+            echo "Yeah man whatever good luck making this future me lmao"
+            exit 0
+			;;
+		?)
+			echo "Invalid option: -${OPTARG}."
+			echo "Run dlArchive -h to see all of the different options."
+			exit 1
+			;;
+	esac
+done
+
+# ensure command won't error
+if [[ -z $1 ]]; then # empty argument
+	echo "No archive identifier was given."
+	echo "Find your wanted archive's indetifier in the page's link or in the description."
+	echo "For correct usage of identifers, please see the -h command."
+	exit 2
+fi
+
+# ensure archive exists
+if [[ -z "$(ia list $1)" ]]; then
+    echo "No archive was found for this identifier."
+	echo "Recheck the spelling to ensure it is correct..."
+	exit 3
+fi
+
+# format the formats correctly
+formats=$(echo ${formats} | sed 's/\./\*&/g')
+read -r -a fmtArr <<< ${formats}
+
+# record how many items to download
+for format in "${fmtArr[@]}"; do
+	total=$(echo "${total} + $(ia list $1 | grep -E "${format}" 2>/dev/null | wc -l)" | bc)
+done
+
+echo "Found ${total} items in the $1 archive to download."
+echo "Starting download..."
+
+# format the formats for downlading
+formats=$(echo ${formats} | sed 's/\ /|/g')
+
+# run downloads
+for ((i = 1 ; i <= ${attempts} ; i++)); do
+	echo "--- Attempt #$i ---"
+
+	ia download $1 --glob=${formats} > /tmp/archiveDownload${i}.log
+	downloaded=$(grep -E "downloading|skipped" /tmp/archiveDownload${i}.log | wc -l)
+
+	if [[ ${downloaded} -lt ${total} ]]; then
+		echo "Only ${downloaded} of ${total} items have been downloaded. Retrying..." 
+	elif [[ ${i} -eq ${attempts} ]]; then
+		echo "The maximum number of download attempts have been exceded,"
+		echo "with only ${downloaded} items out of ${total} being downloaded."
+		echo "Please re-run the download command to retrieve the rest of the items,"
+		echo "or review the items already downloaded to ensure everything is in order."
+	else
+		echo "All ${downloaded} of ${total} items have been downloaded. Exiting..."
+		break
+	fi
+done
+
+# finish command
+echo "--- Finish ---"
+echo "The $1 archive has finished downloading, with ${downloaded} of ${total}" 
+echo "items succesfully completed."
+exit 0
